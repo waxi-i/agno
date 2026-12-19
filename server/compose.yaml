@@ -6,8 +6,11 @@ services:
       context: ..
       dockerfile: server/Dockerfile
     env_file: .env
+    environment:
+      # The port is open to the network, so refuse to start without an API key
+      OS_SECURITY_KEY: ${OS_SECURITY_KEY:?Set OS_SECURITY_KEY in .env}
     ports:
-      - "127.0.0.1:7777:7777"
+      - "0.0.0.0:7777:7777"
     volumes:
       - ./plugins:/app/plugins:ro   # plugins, read from the host
       - agno-data:/app/data         # SQLite database

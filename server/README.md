@@ -7,7 +7,7 @@ and loads features from `plugins/`.
 
 ```bash
 cd server
-cp .env.example .env      # fill in MODEL_API_KEY
+cp .env.example .env      # fill in MODEL_API_KEY and OS_SECURITY_KEY
 docker compose up -d --build
 curl localhost:7777/health
 ```
@@ -20,7 +20,9 @@ curl localhost:7777/health
 Try it:
 
 ```bash
-curl -X POST localhost:7777/agents/ops-assistant/runs -F message="What time is it?" -F stream=false
+curl -X POST localhost:7777/agents/ops-assistant/runs \
+  -H "Authorization: Bearer $OS_SECURITY_KEY" \
+  -F message="What time is it?" -F stream=false
 ```
 
 ## Database
@@ -86,11 +88,20 @@ is logged and skipped; set `PLUGINS_STRICT=true` to make it stop the server.
 Cloud credentials go in `.env` (see `.env.example`), from a RAM / IAM
 sub-account with only the permissions the plugin needs.
 
-## Exposing the port
+## Network access
 
-The port listens on `127.0.0.1` only. To expose it, change `ports` in
-`compose.yaml` to `"7777:7777"`, and first set `OS_SECURITY_KEY` in `.env`; every
-request then needs `Authorization: Bearer <key>`.
+The port listens on `0.0.0.0:7777`, so `OS_SECURITY_KEY` is required: compose
+refuses to start without it, and every request except `/health` needs
+`Authorization: Bearer <key>`.
+
+On a server:
+
+- Open port 7777 in the cloud security group only to the IPs that need it.
+  On Linux, ports published by Docker bypass ufw/firewalld rules.
+- The key travels in plain HTTP. For access over the internet, put a reverse
+  proxy with HTTPS (nginx, Caddy, or a cloud load balancer) in front.
+- The os.agno.com UI is an HTTPS page, so browsers only let it reach a remote
+  server over HTTPS (plain `http://localhost` is the exception).
 
 ## Keeping upstream mergeable
 

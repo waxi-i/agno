@@ -1,0 +1,7 @@
+*
+!libs/agno
+!libs/agnoctl
+!server/app
+!server/requirements.txt
+libs/agno/tests
+**/__pycache__

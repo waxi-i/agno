@@ -1,0 +1,17 @@
+name: agno-server
+
+services:
+  agno:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    env_file: .env
+    ports:
+      - "127.0.0.1:7777:7777"
+    volumes:
+      - ./plugins:/app/plugins:ro   # plugins, read from the host
+      - agno-data:/app/data         # SQLite database
+    restart: unless-stopped
+
+volumes:
+  agno-data:

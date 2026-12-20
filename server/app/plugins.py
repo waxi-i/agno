@@ -40,7 +40,7 @@ class PluginInfo:
 
     name: str
     status: str  # loaded | failed | missing
-    tools: List[Dict[str, str]] = field(default_factory=list)
+    tools: List[Dict[str, Any]] = field(default_factory=list)
     agents: List[str] = field(default_factory=list)
     error: Optional[str] = None
 
@@ -53,18 +53,30 @@ class LoadedPlugins:
     infos: List[PluginInfo] = field(default_factory=list)
 
 
-def _describe_tools(tools: List[Any]) -> List[Dict[str, str]]:
-    described = []
+def _describe_tools(tools: List[Any]) -> List[Dict[str, Any]]:
+    described: List[Dict[str, Any]] = []
     for tool in tools:
         # A Toolkit exposes several functions; a plain function or Function is one tool
         functions = getattr(tool, "functions", None)
         if isinstance(functions, dict) and functions:
             for name, function in functions.items():
-                described.append({"name": name, "description": (getattr(function, "description", "") or "").strip()})
+                described.append(
+                    {
+                        "name": name,
+                        "description": (getattr(function, "description", "") or "").strip(),
+                        "writes": bool(getattr(function, "requires_confirmation", False)),
+                    }
+                )
             continue
         name = getattr(tool, "name", None) or getattr(tool, "__name__", type(tool).__name__)
         description = getattr(tool, "description", None) or inspect.getdoc(tool) or ""
-        described.append({"name": name, "description": description.strip().splitlines()[0] if description else ""})
+        described.append(
+            {
+                "name": name,
+                "description": description.strip().splitlines()[0] if description else "",
+                "writes": bool(getattr(tool, "requires_confirmation", False)),
+            }
+        )
     return described
 
 

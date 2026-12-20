@@ -1,0 +1,8 @@
+{
+  "name": "@deepseek-ai/schemastery",
+  "version": "0.0.0-agno-shim",
+  "description": "Stand-in for the DeepSeek Harness package of the same name, used by the Agno dsh bridge",
+  "type": "module",
+  "main": "index.js",
+  "exports": { ".": "./index.js", "./package.json": "./package.json" }
+}

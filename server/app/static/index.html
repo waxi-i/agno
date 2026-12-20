@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Agno</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="market.css">
+  <link rel="stylesheet" href="automation.css">
 </head>
 <body>
   <!-- Login -->
@@ -30,6 +32,9 @@
         <button id="new-chat" class="nav-item"><span data-icon="plus"></span>新会话</button>
         <button id="search-toggle" class="nav-item"><span data-icon="search"></span>搜索</button>
         <a class="nav-item" href="#/plugins" data-page="plugins"><span data-icon="puzzle"></span>插件</a>
+        <a class="nav-item" href="#/mcp" data-page="mcp">MCP 服务器</a>
+        <a class="nav-item" href="#/schedules" data-page="schedules">定时任务</a>
+        <a class="nav-item" href="#/webhooks" data-page="webhooks">Webhook</a>
         <a class="nav-item" href="#/sessions" data-page="sessions"><span data-icon="list"></span>会话记录</a>
         <a class="nav-item" href="#/status" data-page="status"><span data-icon="pulse"></span>系统状态</a>
       </nav>
@@ -56,6 +61,8 @@
   </div>
 
   <script src="markdown.js"></script>
+  <script src="market.js"></script>
+  <script src="automation.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

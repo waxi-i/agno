@@ -11,6 +11,8 @@ from agno.os.settings import AgnoAPISettings
 from fastapi import APIRouter, Depends
 
 from app.config import settings
+from app.dsh.api import add_dsh_routes, merge_plugin_infos
+from app.permissions import DEFAULT_MODE, MODES, writing_tool_names
 from app.plugins import LoadedPlugins
 
 STARTED_AT = datetime.now(timezone.utc)
@@ -24,12 +26,24 @@ def get_admin_router(plugins: LoadedPlugins, api_settings: AgnoAPISettings) -> A
 
     @router.get("/plugins")
     async def list_plugins() -> List[Dict[str, Any]]:
-        return [asdict(info) for info in plugins.infos]
+        # Packages installed from the dsh market are listed one by one
+        return merge_plugin_infos([asdict(info) for info in plugins.infos])
+
+    # dsh plugin market: browse, review, install (app/dsh/api.py)
+    add_dsh_routes(router)
 
     @router.get("/models")
     async def list_models() -> Dict[str, Any]:
         # Agents whose runs take {"model": ...} as factory_input
-        return {"default": settings.model_id, "models": settings.available_models(), "agents": ["ops-assistant"]}
+        return {
+            "default": settings.model_id,
+            "models": settings.available_models(),
+            "context_window": settings.model_context_window,
+            "agents": ["ops-assistant"],
+            "modes": list(MODES),
+            "default_mode": DEFAULT_MODE,
+            "writing_tools": writing_tool_names(plugins.tools),
+        }
 
     @router.get("/status")
     async def status() -> Dict[str, Any]:

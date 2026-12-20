@@ -5,11 +5,18 @@
 
 const KEY_STORAGE = "agno-admin-key"; // sessionStorage: survives reloads, cleared when the tab closes
 const MODEL_STORAGE = "agno-model"; // localStorage: the model picked last, kept across visits
+const MODE_STORAGE = "agno-mode"; // localStorage: the permission mode picked last
+const MODES = {
+  readonly: { title: "仅可查看", desc: "只调用查询类工具，不做任何改动" },
+  confirm: { title: "执行前确认", desc: "会改动的操作，每次执行前由你确认" },
+  full: { title: "完全权限", desc: "会改动的操作自动执行，无需确认" },
+};
 const state = {
   key: sessionStorage.getItem(KEY_STORAGE),
   agents: null, // cached /agents
   models: null, // cached /admin/models: { default, models, agents }
   model: localStorage.getItem(MODEL_STORAGE),
+  mode: localStorage.getItem(MODE_STORAGE),
   chat: null, // { agentId, sessionId, messages, busy, controller, runId }
   lastAgent: null,
   history: [], // sessions for the sidebar
@@ -22,7 +29,7 @@ const state = {
 const svg = (body, size = 18) =>
   `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
 const ICONS = {
-  spark: svg('<path d="M12 3l2.2 6.8L21 12l-6.8 2.2L12 21l-2.2-6.8L3 12l6.8-2.2z" fill="currentColor" stroke="none"/>', 16),
+  spark: svg('<path d="M12 2.5v19M2.5 12h19M5.3 5.3l13.4 13.4M18.7 5.3L5.3 18.7" stroke-width="2.6"/>', 16),
   sidebar: svg('<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
   list: svg('<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>', 16),
@@ -32,6 +39,7 @@ const ICONS = {
   send: svg('<path d="M12 19V5M6 11l6-6 6 6"/>'),
   stop: svg('<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/>'),
   copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 012-2h9"/>', 16),
+  shield: svg('<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>', 15),
   check: svg('<path d="M5 12l5 5 9-10"/>', 16),
   chevron: svg('<path d="M6 9l6 6 6-6"/>', 14),
   search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>'),
@@ -76,13 +84,45 @@ async function api(path, { method = "GET", params, body, signal } = {}) {
 const getJson = async (path, params) => (await api(path, { params })).json();
 
 // Run an agent and yield [event name, event data] as the server streams them
-async function* streamRun(agentId, message, sessionId, signal, model) {
+function streamRun(agentId, message, sessionId, signal, options) {
   const form = new FormData();
   form.append("message", message);
   form.append("stream", "true");
+  // In the background: the run keeps going if this page is closed or reloaded
+  form.append("background", "true");
   if (sessionId) form.append("session_id", sessionId);
-  if (model) form.append("factory_input", JSON.stringify({ model }));
-  const response = await api(`/agents/${encodeURIComponent(agentId)}/runs`, { method: "POST", body: form, signal });
+  if (options) form.append("factory_input", JSON.stringify(options));
+  return streamEvents(`/agents/${encodeURIComponent(agentId)}/runs`, form, signal);
+}
+
+// Resume a run paused for tool confirmation. The model goes in the query: a
+// continued run takes no factory_input.
+function streamContinue(agentId, runId, sessionId, tools, signal, model) {
+  const form = new FormData();
+  form.append("tools", JSON.stringify(tools));
+  form.append("session_id", sessionId);
+  form.append("stream", "true");
+  form.append("background", "true");
+  const query = model ? `?model=${encodeURIComponent(model)}` : "";
+  const path = `/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}/continue${query}`;
+  return streamEvents(path, form, signal);
+}
+
+// Reconnect to a run still going (or replay a finished one) from its first event.
+// The assistant is built per request, which AgentOS's own /resume does not serve,
+// so it has its own endpoint on this server.
+function streamResume(agentId, runId, sessionId, signal) {
+  const form = new FormData();
+  form.append("session_id", sessionId);
+  const own = (state.models?.agents || []).includes(agentId);
+  const path = own
+    ? `/admin/runs/${encodeURIComponent(runId)}/resume`
+    : `/agents/${encodeURIComponent(agentId)}/runs/${encodeURIComponent(runId)}/resume`;
+  return streamEvents(path, form, signal);
+}
+
+async function* streamEvents(path, form, signal) {
+  const response = await api(path, { method: "POST", body: form, signal });
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -116,6 +156,29 @@ async function loadModels() {
   }
   return state.models;
 }
+
+// The permission mode for runs of this agent, or null when it has no modes
+function modeFor(agentId) {
+  const { modes = [], agents = [], default_mode: fallback } = state.models || {};
+  if (!agents.includes(agentId) || !modes.length) return null;
+  return modes.includes(state.mode) ? state.mode : fallback || modes[0];
+}
+
+// What the chat page sends as factory_input for this agent's runs
+function runOptions(agentId) {
+  const model = modelFor(agentId);
+  const mode = modeFor(agentId);
+  return model || mode ? { model: model || undefined, mode: mode || undefined } : null;
+}
+
+// Context use of a run: the input and output of its last model request
+function contextTokens(metrics) {
+  const requests = metrics?.details?.model;
+  const last = Array.isArray(requests) && requests.length ? requests[requests.length - 1] : metrics;
+  return last ? (last.input_tokens || 0) + (last.output_tokens || 0) : 0;
+}
+
+const formatTokens = (n) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 100000 ? 0 : 1)}k` : String(n));
 
 // The model a run of this agent uses, or null when the agent's model is fixed
 function modelFor(agentId) {
@@ -215,6 +278,19 @@ function fmtBytes(size) {
 // Sidebar: conversation history
 // ---------------------------------------------------------------------------
 
+// A conversation started in the background is named from its raw input until the run ends
+function cleanTitle(name) {
+  if (typeof name === "string" && name.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(name);
+      if (typeof parsed.input_content === "string") return parsed.input_content;
+    } catch {
+      /* not JSON: use it as is */
+    }
+  }
+  return name;
+}
+
 function historyGroup(value) {
   const date = new Date(value);
   const today = new Date();
@@ -242,7 +318,7 @@ function renderHistory() {
   const activeId = location.hash.startsWith("#/c/") ? decodeURIComponent(location.hash.slice(4)) : null;
   const searchBox = document.getElementById("history-search");
   const query = searchBox.hidden ? "" : searchBox.value.trim().toLowerCase();
-  const sessions = state.history.filter((session) => !query || (session.session_name || "").toLowerCase().includes(query));
+  const sessions = state.history.filter((session) => !query || (cleanTitle(session.session_name) || "").toLowerCase().includes(query));
   if (!sessions.length) {
     container.replaceChildren(h("div", { class: "empty" }, query ? "没有匹配的对话" : "还没有对话"));
     return;
@@ -261,9 +337,9 @@ function renderHistory() {
         {
           href: `#/c/${encodeURIComponent(session.session_id)}`,
           class: session.session_id === activeId ? "active" : null,
-          title: session.session_name || "",
+          title: cleanTitle(session.session_name) || "",
         },
-        session.session_name || "未命名对话"
+        cleanTitle(session.session_name) || "未命名对话"
       )
     );
   }
@@ -278,11 +354,41 @@ function userEl(message) {
   return h("div", { class: "msg-user" }, h("div", { class: "bubble" }, message.content));
 }
 
+// A paused run's tool calls, each with run / skip buttons
+function confirmEl(message) {
+  const decide = (confirmed) => {
+    const chat = state.chat;
+    if (!chat || chat.busy || !chat.messages.includes(message)) return;
+    continueRun(chat, message, confirmed);
+  };
+  return h(
+    "div",
+    { class: "confirm-card" },
+    h("div", { class: "confirm-title" }, icon("shield"), "以下操作会改动资源，需要你确认后才会执行"),
+    message.pending.map((tool) =>
+      h(
+        "div",
+        { class: "confirm-tool" },
+        h("div", { class: "confirm-name" }, tool.tool_name),
+        h("pre", {}, JSON.stringify(tool.tool_args || {}, null, 2))
+      )
+    ),
+    h(
+      "div",
+      { class: "confirm-actions" },
+      h("button", { type: "button", class: "primary", onclick: () => decide(true) }, "执行"),
+      h("button", { type: "button", onclick: () => decide(false) }, "拒绝")
+    )
+  );
+}
+
 function toolEl(tool) {
+  const rejected = tool.confirmed === false;
+  const note = rejected ? "（已拒绝）" : tool.tool_call_error ? "（失败）" : "";
   return h(
     "details",
-    { class: `tool${tool.tool_call_error ? " failed" : ""}` },
-    h("summary", {}, icon("tool"), `${tool.tool_name}${tool.tool_call_error ? "（失败）" : ""}`),
+    { class: `tool${tool.tool_call_error || rejected ? " failed" : ""}` },
+    h("summary", {}, icon("tool"), `${tool.tool_name}${note}`),
     h("div", { class: "label" }, "参数"),
     h("pre", {}, JSON.stringify(tool.tool_args || {}, null, 2)),
     h("div", { class: "label" }, "结果"),
@@ -306,6 +412,8 @@ function aiEl(message) {
     body.append(thinking);
   }
   if (message.tools?.length) body.append(h("div", { class: "tools" }, message.tools.map(toolEl)));
+  for (const note of message.notes || []) body.append(h("div", { class: "run-note" }, note));
+  if (message.pending) body.append(confirmEl(message));
   if (message.live && message.status) body.append(h("div", { class: "status" }, message.status));
   if (message.error) body.append(errorBox(message.error));
   if (message.content) body.append(markdown(message.content));
@@ -321,20 +429,50 @@ function messageEl(message) {
   return message.el;
 }
 
+// agno streams this sentence when a run pauses for confirmation; it is not part of the answer
+const PAUSE_TEXT = /I have tools to execute, but I need confirmation\.?\s*/g; // reset lastIndex before test()
+// Only touches text that contains the sentence: other text keeps its line breaks as streamed
+const stripPauseText = (text) => {
+  text = text || "";
+  PAUSE_TEXT.lastIndex = 0;
+  return PAUSE_TEXT.test(text) ? text.replace(PAUSE_TEXT, "").trimEnd() : text;
+};
+
+// Add or update a tool call shown under a reply
+function upsertTool(tools, tool) {
+  const index = tool.tool_call_id ? tools.findIndex((t) => t.tool_call_id === tool.tool_call_id) : -1;
+  if (index >= 0) tools[index] = { ...tools[index], ...tool };
+  else tools.push(tool);
+}
+
+// Tool calls of a paused run still waiting for the user's decision
+function pendingTools(tools) {
+  const waiting = (tools || []).filter((tool) => tool.requires_confirmation && tool.confirmed == null);
+  return waiting.length ? waiting : null;
+}
+
 function runToMessages(run) {
   let content = run.content;
   if (content !== null && content !== undefined && typeof content !== "string") {
     content = "```json\n" + JSON.stringify(content, null, 2) + "\n```";
   }
+  const pending = run.status === "PAUSED" ? pendingTools(run.tools) : null;
+  const tools = (run.tools || []).filter((tool) => !pending?.includes(tool));
+  if (typeof content === "string") content = stripPauseText(content);
   return [
     { role: "user", content: run.run_input || "" },
     {
       role: "assistant",
       content: run.status === "ERROR" ? "" : content || "",
       error: run.status === "ERROR" ? content || "运行失败" : null,
-      tools: run.tools || [],
+      tools,
       reasoning: run.reasoning_content || "",
       stopped: run.status === "CANCELLED",
+      runId: run.run_id,
+      // Still going on the server (started before this page was loaded): reconnect to it
+      resume: run.status === "RUNNING" || run.status === "PENDING",
+      pending,
+      contextTokens: contextTokens(run.metrics),
     },
   ];
 }
@@ -344,7 +482,7 @@ function runToMessages(run) {
 // ---------------------------------------------------------------------------
 
 function newChat(agentId) {
-  return { agentId, sessionId: null, messages: [], busy: false, controller: null, runId: null };
+  return { agentId, sessionId: null, messages: [], busy: false, controller: null, runId: null, contextTokens: 0 };
 }
 
 async function chatPage(sessionId) {
@@ -361,11 +499,24 @@ async function chatPage(sessionId) {
       // Child runs (members of a team) belong to their parent, not to the conversation
       const messages = runs.filter((run) => !run.parent_run_id).flatMap(runToMessages);
       state.chat = { ...newChat(session.agent_id), sessionId, messages };
+      state.chat.contextTokens = [...messages].reverse().find((m) => m.contextTokens)?.contextTokens || 0;
+      const running = messages.find((m) => m.resume);
+      if (running) {
+        renderChat(state.chat);
+        resumeReply(state.chat, running); // not awaited: the page is drawn, the stream fills it
+        return;
+      }
     }
   } else if (!state.chat || state.chat.sessionId) {
     state.chat = newChat(defaultAgent);
   }
   renderChat(state.chat);
+}
+
+function greeting() {
+  const hour = new Date().getHours();
+  const part = hour < 5 ? "夜深了" : hour < 11 ? "早上好" : hour < 13 ? "中午好" : hour < 18 ? "下午好" : "晚上好";
+  return `${part}，管理员`;
 }
 
 function renderChat(chat) {
@@ -380,30 +531,31 @@ function renderChat(chat) {
   };
 
   const input = h("textarea", { rows: 1, placeholder: `给 ${agentName(chat.agentId)} 发送消息` });
-  const select = h(
-    "select",
-    { class: "agent-pill", title: "选择 Agent" },
-    (state.agents || []).map((agent) => h("option", { value: agent.id, selected: agent.id === chat.agentId }, agent.name || agent.id))
-  );
-  const picker = modelPicker(chat);
+  const agentMenu = (state.agents || []).length > 1 ? agentPicker(chat) : null;
+  const modeMenu = modePicker(chat);
+  const modelMenu = modelPicker(chat);
+  let meter = contextMeter(chat);
   const send = h("button", { class: "send", type: "submit" });
   const form = h(
     "form",
     { class: "composer" },
     input,
-    h("div", { class: "composer-row" }, select, h("span", { class: "spacer" }), picker?.root || "", send)
+    h("div", { class: "composer-row" }, agentMenu?.root || "", h("span", { class: "spacer" }), send)
   );
-  const composer = h(
+  const footer = h(
     "div",
-    { class: "composer-wrap" },
-    h("div", { class: "column" }, form, h("div", { class: "disclaimer" }, "内容由 AI 生成，请核对后再执行操作"))
+    { class: "composer-footer" },
+    modeMenu?.root || "",
+    h("span", { class: "spacer" }),
+    modelMenu?.root || "",
+    meter || ""
   );
+  const composer = h("div", { class: "composer-wrap" }, h("div", { class: "column" }, form, footer));
   const hero = h(
     "div",
     { class: "column hero" },
-    h("div", { class: "logo-mark" }, icon("spark")),
-    h("h1", {}, `我是 ${agentName(chat.agentId)}，很高兴见到你！`),
-    h("p", {}, "我可以调用已加载的插件，帮你查询和处理运维任务，直接把需求告诉我吧。")
+    h("h1", {}, h("span", { class: "greet-mark" }, icon("spark")), greeting()),
+    h("p", {}, `${agentName(chat.agentId)} 可以调用已加载的插件，帮你查询和处理运维任务`)
   );
 
   const root = h("div", { class: "chat" });
@@ -417,26 +569,13 @@ function renderChat(chat) {
     send.replaceChildren(icon(chat.busy ? "stop" : "send"));
     send.title = chat.busy ? "停止生成" : "发送";
     send.disabled = !chat.busy && !input.value.trim();
-    select.disabled = chat.busy;
-    if (picker) picker.button.disabled = chat.busy;
+    for (const menu of [agentMenu, modeMenu, modelMenu]) if (menu) menu.button.disabled = chat.busy;
   };
   const autosize = () => {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
   };
 
-  select.addEventListener("change", () => {
-    state.lastAgent = select.value;
-    if (chat.messages.length) {
-      // Another agent means another conversation
-      state.chat = newChat(select.value);
-      if (location.hash === "#/chat") route();
-      else location.hash = "#/chat";
-    } else {
-      chat.agentId = select.value;
-      renderChat(chat);
-    }
-  });
   input.addEventListener("input", () => {
     autosize();
     syncComposer();
@@ -459,7 +598,12 @@ function renderChat(chat) {
   });
 
   // The view a running reply draws into: replaced each time the chat is shown again
-  chat.view = { list, layout, scrollDown, syncComposer };
+  const refreshFooter = () => {
+    const next = contextMeter(chat);
+    if (meter && next) meter.replaceWith(next);
+    meter = next;
+  };
+  chat.view = { list, layout, scrollDown, syncComposer, refreshFooter };
   layout();
   syncComposer();
   page.replaceChildren(root);
@@ -467,47 +611,137 @@ function renderChat(chat) {
   input.focus();
 }
 
-// Model button with a menu that opens upward, for agents whose runs can pick a model
-function modelPicker(chat) {
-  const current = modelFor(chat.agentId);
-  if (!current) return null;
-  const { models, default: fallback } = state.models;
-  const menu = h("div", { class: "model-menu", hidden: true });
-  menu.append(
-    h("div", { class: "model-menu-title" }, "选择模型"),
-    ...models.map((id) =>
+// A button with a menu that opens upward. items: [{ value, title, desc?, tag? }]
+function dropdown({ label, title, items, current, onSelect, align = "left", heading }) {
+  const menu = h("div", { class: `pop-menu ${align}`, hidden: true });
+  if (heading) menu.append(h("div", { class: "pop-title" }, heading));
+  for (const item of items) {
+    menu.append(
       h(
         "button",
         {
           type: "button",
-          class: `model-option${id === current ? " active" : ""}`,
+          class: `pop-item${item.value === current ? " active" : ""}`,
           onclick: () => {
-            state.model = id;
-            localStorage.setItem(MODEL_STORAGE, id);
-            renderChat(chat);
+            menu.hidden = true;
+            if (item.value !== current) onSelect(item.value);
           },
         },
-        h("span", { class: "model-option-name" }, id),
-        id === fallback ? h("span", { class: "model-tag" }, "默认") : "",
-        h("span", { class: "model-check" }, id === current ? icon("check") : "")
+        h(
+          "span",
+          { class: "pop-text" },
+          h("span", { class: "pop-name" }, item.title, item.tag ? h("span", { class: "pop-tag" }, item.tag) : ""),
+          item.desc ? h("span", { class: "pop-desc" }, item.desc) : ""
+        ),
+        h("span", { class: "pop-check" }, item.value === current ? icon("check") : "")
       )
-    )
-  );
+    );
+  }
   const button = h(
     "button",
     {
       type: "button",
-      class: "model-pill",
-      title: "选择模型",
+      class: "pop-button",
+      title,
       onclick: (event) => {
         event.stopPropagation();
+        for (const other of document.querySelectorAll(".pop-menu")) if (other !== menu) other.hidden = true;
         menu.hidden = !menu.hidden;
       },
     },
-    h("span", {}, current),
+    label,
     icon("chevron")
   );
-  return { root: h("div", { class: "model-picker" }, menu, button), button };
+  return { root: h("div", { class: "pop" }, menu, button), button };
+}
+
+function agentPicker(chat) {
+  return dropdown({
+    label: agentName(chat.agentId),
+    title: "选择智能体",
+    heading: "智能体",
+    current: chat.agentId,
+    items: state.agents.map((agent) => ({ value: agent.id, title: agent.name || agent.id, desc: agent.description })),
+    onSelect: (agentId) => {
+      state.lastAgent = agentId;
+      if (chat.messages.length) {
+        // Another agent means another conversation
+        state.chat = newChat(agentId);
+        if (location.hash === "#/chat") route();
+        else location.hash = "#/chat";
+      } else {
+        chat.agentId = agentId;
+        renderChat(chat);
+      }
+    },
+  });
+}
+
+function modePicker(chat) {
+  const current = modeFor(chat.agentId);
+  if (!current) return null;
+  const writing = state.models.writing_tools || [];
+  return dropdown({
+    label: h("span", { class: `mode-label mode-${current}` }, icon("shield"), MODES[current]?.title || current),
+    title: writing.length ? `会改动资源的工具：${writing.join("、")}` : "当前插件没有会改动资源的工具",
+    heading: "权限",
+    current,
+    items: state.models.modes.map((mode) => ({ value: mode, title: MODES[mode]?.title || mode, desc: MODES[mode]?.desc })),
+    onSelect: (mode) => {
+      state.mode = mode;
+      localStorage.setItem(MODE_STORAGE, mode);
+      renderChat(chat);
+    },
+  });
+}
+
+function modelPicker(chat) {
+  const current = modelFor(chat.agentId);
+  if (!current) return null;
+  const { models, default: fallback } = state.models;
+  return dropdown({
+    label: current,
+    title: "选择模型",
+    heading: "模型",
+    align: "right",
+    current,
+    items: models.map((id) => ({ value: id, title: id, tag: id === fallback ? "默认" : "" })),
+    onSelect: (model) => {
+      state.model = model;
+      localStorage.setItem(MODEL_STORAGE, model);
+      renderChat(chat);
+    },
+  });
+}
+
+// Ring showing how much of the context window the conversation's last request used
+function contextMeter(chat) {
+  const windowSize = state.models?.context_window;
+  if (!windowSize || !modelFor(chat.agentId)) return null;
+  const used = chat.contextTokens || 0;
+  const percent = Math.min(100, Math.round((used / windowSize) * 100));
+  const r = 6;
+  const length = 2 * Math.PI * r;
+  const ring = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  ring.setAttribute("width", "16");
+  ring.setAttribute("height", "16");
+  ring.setAttribute("viewBox", "0 0 16 16");
+  ring.innerHTML = `<circle cx="8" cy="8" r="${r}" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2"/><circle cx="8" cy="8" r="${r}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="${(length * percent) / 100} ${length}" transform="rotate(-90 8 8)"/>`;
+  return h(
+    "span",
+    {
+      class: `context-meter${percent >= 80 ? " high" : ""}`,
+      title: `上下文已用 ${formatTokens(used)} / ${formatTokens(windowSize)} tokens`,
+    },
+    ring,
+    `${percent}%`
+  );
+}
+
+// Show a run that is still going on the server: replay its events and follow it live
+async function resumeReply(chat, reply) {
+  Object.assign(reply, { content: "", tools: [], reasoning: "", live: true, resume: false, status: "后台仍在生成..." });
+  await runReply(chat, reply, (signal) => streamResume(chat.agentId, reply.runId, chat.sessionId, signal));
 }
 
 function stopRun(chat) {
@@ -519,17 +753,36 @@ function stopRun(chat) {
 }
 
 async function sendMessage(chat, prompt) {
-  const view = () => chat.view;
   const userMessage = { role: "user", content: prompt };
   const reply = { role: "assistant", content: "", tools: [], reasoning: "", live: true, status: "思考中..." };
   chat.messages.push(userMessage, reply);
+  chat.view.layout();
+  chat.view.list.append(messageEl(userMessage));
+  const options = runOptions(chat.agentId);
+  await runReply(chat, reply, (signal) => streamRun(chat.agentId, prompt, chat.sessionId, signal, options));
+}
+
+// Run or skip the tool calls a paused reply is waiting on, and stream the rest of it
+async function continueRun(chat, reply, confirmed) {
+  const tools = reply.pending.map((tool) => ({ ...tool, confirmed }));
+  const decided = reply.pending;
+  reply.pending = null;
+  reply.live = true;
+  reply.status = confirmed ? `正在执行 ${decided.map((tool) => tool.tool_name).join("、")}...` : "思考中...";
+  if (!confirmed) for (const tool of decided) upsertTool(reply.tools, { ...tool, confirmed: false });
+  if (reply.content) reply.content += "\n\n";
+  const model = modelFor(chat.agentId);
+  await runReply(chat, reply, (signal) => streamContinue(chat.agentId, reply.runId, chat.sessionId, tools, signal, model));
+}
+
+async function runReply(chat, reply, start) {
+  const view = () => chat.view;
   chat.busy = true;
   chat.controller = new AbortController();
-  chat.runId = null;
+  chat.runId = reply.runId || null;
   state.lastAgent = chat.agentId;
 
-  view().layout();
-  view().list.append(messageEl(userMessage), messageEl(reply));
+  if (!reply.el?.isConnected) view().list.append(messageEl(reply));
   view().syncComposer();
   view().scrollDown(true);
 
@@ -547,6 +800,7 @@ async function sendMessage(chat, prompt) {
   const redraw = () => {
     if (!frame) frame = requestAnimationFrame(draw);
   };
+  redraw();
   let thinkStart = 0;
   const endThinking = () => {
     if (thinkStart && reply.reasoningSeconds === undefined) {
@@ -555,9 +809,9 @@ async function sendMessage(chat, prompt) {
   };
 
   try {
-    for await (const [name, data] of streamRun(chat.agentId, prompt, chat.sessionId, chat.controller.signal, modelFor(chat.agentId))) {
+    for await (const [name, data] of start(chat.controller.signal)) {
       if (name === "RunStarted") {
-        chat.runId = data.run_id;
+        chat.runId = reply.runId = data.run_id;
         if (!chat.sessionId) {
           chat.sessionId = data.session_id;
           if (state.chat === chat) history.replaceState(null, "", `#/c/${encodeURIComponent(chat.sessionId)}`);
@@ -569,7 +823,7 @@ async function sendMessage(chat, prompt) {
         }
         if (typeof data.content === "string" && data.content) {
           endThinking();
-          reply.content += data.content;
+          reply.content = stripPauseText(reply.content + data.content);
           reply.status = "";
         }
         redraw();
@@ -578,11 +832,32 @@ async function sendMessage(chat, prompt) {
         reply.status = `正在调用工具 ${(data.tool || {}).tool_name || ""}...`;
         redraw();
       } else if (name === "ToolCallCompleted" && data.tool) {
-        reply.tools.push(data.tool);
+        upsertTool(reply.tools, data.tool);
         reply.status = "思考中...";
         redraw();
-      } else if (name === "RunCompleted" && !reply.content && data.content !== null && data.content !== undefined) {
-        reply.content = typeof data.content === "string" ? data.content : JSON.stringify(data.content);
+      } else if (name === "RunPaused") {
+        reply.pending = pendingTools(data.tools);
+        // The placeholder text agno streams while pausing is not part of the answer
+        reply.content = stripPauseText(reply.content);
+      } else if (name === "RunCompleted") {
+        if (!reply.content && data.content !== null && data.content !== undefined) {
+          reply.content = typeof data.content === "string" ? data.content : JSON.stringify(data.content);
+        }
+        if (data.metrics) chat.contextTokens = contextTokens(data.metrics) || chat.contextTokens;
+      } else if (name === "ModelRequestCompleted") {
+        const used = (data.input_tokens || 0) + (data.output_tokens || 0);
+        if (used) chat.contextTokens = used;
+      } else if (name === "CompactionStarted") {
+        reply.status = "正在压缩上下文...";
+        redraw();
+      } else if (name === "CompactionCompleted") {
+        const before = formatTokens(data.tokens_before || 0);
+        const after = formatTokens(data.tokens_after || 0);
+        reply.notes = [...(reply.notes || []), `已压缩上下文：较早的 ${data.messages_compacted || 0} 条消息折叠为摘要（${before} → ${after} tokens）`];
+        reply.status = "思考中...";
+        redraw();
+      } else if (name === "error" && data.error) {
+        reply.error = data.error;
       } else if (name === "RunError") {
         reply.error = data.content || "运行失败";
       } else if (name === "RunCancelled") {
@@ -600,6 +875,8 @@ async function sendMessage(chat, prompt) {
   chat.controller = null;
   cancelAnimationFrame(frame);
   draw();
+  // Re-render the composer so the context meter shows the new total
+  if (view().list.isConnected && state.chat === chat) view().refreshFooter?.();
   if (view().list.isConnected) view().syncComposer();
   refreshHistory();
 }
@@ -644,7 +921,7 @@ async function sessionsPage(params) {
             h(
               "tr",
               { class: "clickable", onclick: () => (location.hash = `#/c/${encodeURIComponent(session.session_id)}`) },
-              h("td", {}, session.session_name || session.session_id),
+              h("td", {}, cleanTitle(session.session_name) || session.session_id),
               h("td", {}, agentName(session.agent_id)),
               h("td", {}, fmtTime(session.updated_at)),
               h("td", {}, (session.metrics || {}).total_tokens ?? "")
@@ -670,7 +947,7 @@ async function sessionsPage(params) {
 
 async function pluginsPage() {
   const plugins = await getJson("/admin/plugins");
-  const labels = { loaded: ["已加载", "ok"], failed: ["加载失败", "bad"], missing: ["未找到", "warn"] };
+  const labels = { loaded: ["已加载", "ok"], failed: ["加载失败", "bad"], missing: ["未找到", "warn"], disabled: ["已停用", "warn"] };
   const describe = (plugin) => {
     if (plugin.status === "failed") return "加载失败，展开查看错误";
     if (plugin.status === "missing") return "PLUGINS 里启用了，但 plugins/ 下没有这个目录";
@@ -707,7 +984,14 @@ async function pluginsPage() {
             h(
               "tbody",
               {},
-              plugin.tools.map((tool) => h("tr", {}, h("td", {}, h("code", {}, tool.name)), h("td", {}, tool.description)))
+              plugin.tools.map((tool) =>
+                h(
+                  "tr",
+                  {},
+                  h("td", {}, h("code", {}, tool.name), tool.writes ? h("span", { class: "badge warn" }, "会改动") : ""),
+                  h("td", {}, tool.description)
+                )
+              )
             )
           ),
         plugin.agents.length > 0 && h("p", {}, "提供的 Agent：", plugin.agents.map((agent) => h("code", {}, agent))),
@@ -721,8 +1005,10 @@ async function pluginsPage() {
       { class: "page-head" },
       h("div", {}, h("h2", {}, "插件"), h("p", {}, "插件放在 server/plugins/ 下，服务启动时加载")),
       h("span", { class: "spacer" }),
-      h("button", { onclick: () => route() }, icon("refresh"), "刷新")
+      h("button", { onclick: () => route() }, icon("refresh"), "刷新"),
+      addPluginMenu() // market.js
     ),
+    marketTabs("plugins"), // market.js
     h("div", { class: "section-label" }, `已安装（${plugins.length}）`),
     plugins.length
       ? h("div", { class: "plugin-list" }, rows)
@@ -789,7 +1075,7 @@ async function route() {
   const [path, query] = (location.hash.slice(1) || "/chat").split("?");
   const parts = path.split("/").filter(Boolean);
   const params = new URLSearchParams(query || "");
-  document.querySelectorAll(".nav a").forEach((link) => link.classList.toggle("active", link.dataset.page === parts[0]));
+  document.querySelectorAll(".nav a").forEach((link) => link.classList.toggle("active", link.dataset.page === (parts[0] === "market" ? "plugins" : parts[0])));
   document.getElementById("user-menu").hidden = true;
   renderHistory();
   if (isNarrow()) shell().classList.remove("open");
@@ -798,6 +1084,10 @@ async function route() {
     if (parts[0] === "c" && parts[1]) await chatPage(decodeURIComponent(parts[1]));
     else if (parts[0] === "sessions") await sessionsPage(params);
     else if (parts[0] === "plugins") await pluginsPage();
+    else if (parts[0] === "market") await marketPage(params); // market.js
+    else if (parts[0] === "schedules") await schedulesPage(); // automation.js
+    else if (parts[0] === "webhooks") await webhooksPage(); // automation.js
+    else if (parts[0] === "mcp") await mcpPage(); // automation.js
     else if (parts[0] === "status") await statusPage();
     else await chatPage(null);
   } catch (error) {
@@ -875,7 +1165,7 @@ document.getElementById("user-button").addEventListener("click", (event) => {
 document.addEventListener("click", (event) => {
   const menu = document.getElementById("user-menu");
   if (!menu.hidden && !menu.contains(event.target)) menu.hidden = true;
-  for (const models of document.querySelectorAll(".model-menu:not([hidden])")) {
+  for (const models of document.querySelectorAll(".pop-menu:not([hidden])")) {
     if (!models.contains(event.target)) models.hidden = true;
   }
 });

@@ -1,4 +1,10 @@
 # Python packages your plugins need. Rebuild after editing: docker compose up -d --build
-# For example:
-# alibabacloud_ecs20140526
-# huaweicloudsdkecs
+
+# cloud_accounts / cloud_monitor / cloud_security
+pyyaml
+alibabacloud_tea_openapi
+huaweicloudsdkecs
+huaweicloudsdkces
+huaweicloudsdkhss
+boto3
+ucloud-sdk-python3

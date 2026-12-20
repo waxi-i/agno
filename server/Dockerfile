@@ -5,7 +5,7 @@ WORKDIR /app
 
 COPY libs/agnoctl libs/agnoctl
 COPY libs/agno libs/agno
-RUN pip install --no-cache-dir ./libs/agnoctl "./libs/agno[os,sqlite,openai,anthropic,mcp]"
+RUN pip install --no-cache-dir ./libs/agnoctl "./libs/agno[os,sqlite,openai,mcp]"
 
 # Packages your plugins need
 COPY server/requirements.txt .

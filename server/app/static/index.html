@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Agno</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Login -->
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="login-card">
+      <div class="logo-mark" data-icon="spark"></div>
+      <h1>登录 Agno</h1>
+      <p class="muted">输入 .env 中的 OS_SECURITY_KEY</p>
+      <input id="login-key" type="password" placeholder="访问密钥" autocomplete="current-password" required>
+      <p id="login-error" class="error" hidden></p>
+      <button type="submit" class="primary block">登录</button>
+    </form>
+  </main>
+
+  <!-- Console -->
+  <div id="shell" class="shell" hidden>
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <span class="brand"><span class="logo-mark small" data-icon="spark"></span>Agno<span class="brand-tag">OPS</span></span>
+        <button id="collapse" class="icon-btn" title="收起侧边栏" data-icon="sidebar"></button>
+      </div>
+      <nav class="nav">
+        <button id="new-chat" class="nav-item"><span data-icon="plus"></span>新会话</button>
+        <button id="search-toggle" class="nav-item"><span data-icon="search"></span>搜索</button>
+        <a class="nav-item" href="#/plugins" data-page="plugins"><span data-icon="puzzle"></span>插件</a>
+        <a class="nav-item" href="#/sessions" data-page="sessions"><span data-icon="list"></span>会话记录</a>
+        <a class="nav-item" href="#/status" data-page="status"><span data-icon="pulse"></span>系统状态</a>
+      </nav>
+      <div class="section-title">最近对话</div>
+      <input id="history-search" class="history-search" type="search" placeholder="搜索对话标题" hidden>
+      <div id="history" class="history"></div>
+      <div class="user">
+        <div id="user-menu" class="user-menu" hidden>
+          <div class="user-menu-name">管理员</div>
+          <a href="#/status" data-icon="pulse">系统状态</a>
+          <button id="logout" data-icon="logout">退出登录</button>
+        </div>
+        <button id="user-button" class="user-button"><span class="avatar-dot">A</span><span class="user-name">管理员</span><span data-icon="chevron"></span></button>
+      </div>
+    </aside>
+    <div class="backdrop" id="backdrop"></div>
+    <div class="main">
+      <div class="topbar">
+        <button id="expand" class="icon-btn" title="打开侧边栏" data-icon="sidebar"></button>
+        <button id="topbar-new" class="icon-btn" title="开启新对话" data-icon="plus"></button>
+      </div>
+      <main id="page" class="page"></main>
+    </div>
+  </div>
+
+  <script src="markdown.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

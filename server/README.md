@@ -7,11 +7,12 @@ and loads features from `plugins/`.
 
 ```bash
 cd server
-cp .env.example .env      # fill in MODEL_API_KEY and OS_SECURITY_KEY
+cp .env.example .env      # fill in the MODEL_* values and OS_SECURITY_KEY
 docker compose up -d --build
 curl localhost:7777/health
 ```
 
+- Admin console: http://localhost:7777/ui/
 - API docs: http://localhost:7777/docs
 - UI: open https://os.agno.com and add the endpoint `http://localhost:7777`
 - Logs: `docker compose logs -f agno`
@@ -24,6 +25,26 @@ curl -X POST localhost:7777/agents/ops-assistant/runs \
   -H "Authorization: Bearer $OS_SECURITY_KEY" \
   -F message="What time is it?" -F stream=false
 ```
+
+## Admin console
+
+http://localhost:7777/ui/ (on a server: `http://<server-ip>:7777/ui/`). Log in
+with `OS_SECURITY_KEY` from `.env`.
+
+| Page | What it does |
+|---|---|
+| 对话 | Chat with any agent: past conversations in the sidebar, streamed replies with the model's reasoning and the tools it called, stop and copy buttons |
+| 会话记录 | All stored sessions, filtered by agent and paged; click one to open it in the chat |
+| 插件管理 | Loaded plugins, their tools and agents, and the error for a plugin that failed |
+| 系统状态 | Health, agno version, model URL and name (never the key), database size, agents |
+
+The console is plain HTML, CSS and JavaScript in `app/static/` (no npm, no build
+step, no CDN). The agno server serves it at `/ui/`; the pages hold no secrets and
+call the same API as any other client, so every data request needs the key.
+Edit the files, then `docker compose up -d --build`.
+
+The key is kept in the browser tab's sessionStorage: it survives a reload and is
+cleared when the tab closes or you log out.
 
 ## Database
 
@@ -38,15 +59,17 @@ SQLite suits one server process with modest traffic.
 
 ## Model
 
-Set `MODEL_PROVIDER` and `MODEL_ID` in `.env`:
+Any OpenAI-compatible API works. Set three values in `.env` (MODEL_IDS is optional; the chat page shows a model menu when it lists more models):
 
-| MODEL_PROVIDER | Example MODEL_ID | Notes |
-|---|---|---|
-| `dashscope` | `qwen-plus` | In mainland China set `MODEL_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1` |
-| `deepseek` | `deepseek-chat` | Clear `MODEL_BASE_URL` |
-| `openai` | `gpt-5.6-luna` | Clear `MODEL_BASE_URL` |
-| `anthropic` | `claude-sonnet-5-5` | Clear `MODEL_BASE_URL` |
-| `openai_like` | any | Any OpenAI-compatible endpoint; set `MODEL_BASE_URL` |
+```bash
+MODEL_BASE_URL=https://api.z.ai/api/paas/v4   # the URL /chat/completions is added to
+MODEL_API_KEY=...
+MODEL_ID=glm-5.3-flash
+MODEL_IDS=glm-5.4,glm-5.3-flash               # optional: models the chat page can pick from
+```
+
+`.env.example` lists the base URLs of common providers. The server will not
+start until all three are set.
 
 ## Plugins
 
@@ -85,8 +108,38 @@ Workflow:
 `PLUGINS=a,b` in `.env` loads only those plugins. A plugin that fails to import
 is logged and skipped; set `PLUGINS_STRICT=true` to make it stop the server.
 
-Cloud credentials go in `.env` (see `.env.example`), from a RAM / IAM
-sub-account with only the permissions the plugin needs.
+Folders starting with `_` are not loaded as plugins; `plugins/_cloud` is shared
+code for the cloud plugins.
+
+## Cloud plugins
+
+Read-only tools for Aliyun, Huawei Cloud, AWS and UCloud, for any number of
+accounts:
+
+| Plugin | Tools |
+|---|---|
+| `cloud_accounts` | `list_cloud_accounts`: configured accounts (names, clouds, regions; never keys) |
+| `cloud_monitor` | `list_hosts`, `list_host_metrics`, `get_host_metric` (CPU, memory, disk, load, network...), `list_active_alarms` |
+| `cloud_security` | `get_security_overview` (score, counts), `list_security_alerts`, `list_vulnerabilities`, `list_baseline_risks` |
+
+| Cloud | Monitoring | Security |
+|---|---|---|
+| Aliyun | ECS + CloudMonitor | Security Center (云安全中心) |
+| Huawei Cloud | ECS + CES | HSS (主机安全) |
+| AWS | EC2 + CloudWatch | GuardDuty, Inspector, Security Hub (no single score) |
+| UCloud | UHost + UMon / CloudWatch | UHIDS: counts, top vulnerabilities and baseline only; its API has no per-alert list and no score |
+
+Accounts:
+
+```bash
+cp config/accounts.example.yaml config/accounts.yaml   # then fill in the keys
+```
+
+`config/` is mounted read-only and `accounts.yaml` is git-ignored. The file is
+read again when it changes, so adding an account needs no restart. Use
+sub-account keys with read-only permissions; the example file lists the
+policies per cloud. Errors returned to the model have the keys scrubbed out.
+Memory, disk and load metrics need each cloud's monitoring agent on the host.
 
 ## Network access
 

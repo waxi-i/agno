@@ -12,8 +12,9 @@ services:
     ports:
       - "0.0.0.0:7777:7777"
     volumes:
-      - ./plugins:/app/plugins:ro   # plugins, read from the host
-      - agno-data:/app/data         # SQLite database
+      - ./plugins:/app/plugins:ro # plugins, read from the host
+      - ./config:/app/config:ro # accounts.yaml: cloud credentials for plugins
+      - agno-data:/app/data # SQLite database
     restart: unless-stopped
 
 volumes:

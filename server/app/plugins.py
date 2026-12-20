@@ -13,11 +13,13 @@ Names starting with "_" or "." are ignored.
 """
 
 import importlib
+import inspect
 import logging
 import sys
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, List
+from typing import Any, Callable, Dict, List, Optional
 
 from agno.agent import Agent
 from agno.db.base import BaseDb
@@ -33,10 +35,37 @@ class PluginContext:
 
 
 @dataclass
+class PluginInfo:
+    """What the admin console shows about one plugin."""
+
+    name: str
+    status: str  # loaded | failed | missing
+    tools: List[Dict[str, str]] = field(default_factory=list)
+    agents: List[str] = field(default_factory=list)
+    error: Optional[str] = None
+
+
+@dataclass
 class LoadedPlugins:
     names: List[str] = field(default_factory=list)
     tools: List[Any] = field(default_factory=list)
     agents: List[Agent] = field(default_factory=list)
+    infos: List[PluginInfo] = field(default_factory=list)
+
+
+def _describe_tools(tools: List[Any]) -> List[Dict[str, str]]:
+    described = []
+    for tool in tools:
+        # A Toolkit exposes several functions; a plain function or Function is one tool
+        functions = getattr(tool, "functions", None)
+        if isinstance(functions, dict) and functions:
+            for name, function in functions.items():
+                described.append({"name": name, "description": (getattr(function, "description", "") or "").strip()})
+            continue
+        name = getattr(tool, "name", None) or getattr(tool, "__name__", type(tool).__name__)
+        description = getattr(tool, "description", None) or inspect.getdoc(tool) or ""
+        described.append({"name": name, "description": description.strip().splitlines()[0] if description else ""})
+    return described
 
 
 def _discover(plugins_dir: Path) -> List[str]:
@@ -70,6 +99,7 @@ def load_plugins(plugins_dir: str, enabled: List[str], ctx: PluginContext, stric
         if strict:
             raise RuntimeError(message)
         logger.error(message)
+        loaded.infos.extend(PluginInfo(name=name, status="missing", error=message) for name in missing)
 
     for name in enabled or available:
         if name not in available:
@@ -82,9 +112,18 @@ def load_plugins(plugins_dir: str, enabled: List[str], ctx: PluginContext, stric
             if strict:
                 raise
             logger.exception("Plugin '%s' failed to load and was skipped", name)
+            loaded.infos.append(PluginInfo(name=name, status="failed", error=traceback.format_exc()))
             continue
         loaded.names.append(name)
         loaded.tools.extend(tools)
         loaded.agents.extend(agents)
+        loaded.infos.append(
+            PluginInfo(
+                name=name,
+                status="loaded",
+                tools=_describe_tools(tools),
+                agents=[agent.id or agent.name or "" for agent in agents],
+            )
+        )
         logger.info("Loaded plugin '%s': %d tools, %d agents", name, len(tools), len(agents))
     return loaded

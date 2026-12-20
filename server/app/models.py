@@ -1,41 +1,26 @@
-"""Build the chat model from settings, so plugins and agents share one provider config."""
+"""Build the chat model: any OpenAI-compatible chat completions API."""
 
-from typing import Any, Dict, Optional
+from typing import Optional
 
-from agno.models.base import Model
+from agno.models.openai.like import OpenAILike
 
 from app.config import settings
 
 
-def create_model(model_id: Optional[str] = None) -> Model:
-    provider = settings.model_provider.lower()
-    kwargs: Dict[str, Any] = {"id": model_id or settings.model_id}
-    if settings.model_base_url:
-        kwargs["base_url"] = settings.model_base_url
-    if settings.model_api_key:
-        kwargs["api_key"] = settings.model_api_key
-
-    if provider == "dashscope":
-        from agno.models.dashscope import DashScope
-
-        return DashScope(**kwargs)
-    if provider == "deepseek":
-        from agno.models.deepseek import DeepSeek
-
-        return DeepSeek(**kwargs)
-    if provider == "openai":
-        from agno.models.openai import OpenAIResponses
-
-        return OpenAIResponses(**kwargs)
-    if provider == "anthropic":
-        from agno.models.anthropic import Claude
-
-        return Claude(**kwargs)
-    if provider == "openai_like":
-        from agno.models.openai.like import OpenAILike
-
-        return OpenAILike(**kwargs)
-    raise ValueError(
-        f"Unknown MODEL_PROVIDER '{settings.model_provider}'. "
-        "Use one of: dashscope, deepseek, openai, anthropic, openai_like."
+def create_model(model_id: Optional[str] = None) -> OpenAILike:
+    missing = [
+        name
+        for name, value in (
+            ("MODEL_BASE_URL", settings.model_base_url),
+            ("MODEL_API_KEY", settings.model_api_key),
+            ("MODEL_ID", model_id or settings.model_id),
+        )
+        if not value
+    ]
+    if missing:
+        raise ValueError(f"Set {', '.join(missing)} in .env")
+    return OpenAILike(
+        id=model_id or settings.model_id,
+        base_url=settings.model_base_url,
+        api_key=settings.model_api_key,
     )

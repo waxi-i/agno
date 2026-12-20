@@ -1,0 +1,49 @@
+# Cloud accounts for the cloud_monitor and cloud_security plugins.
+# Copy to config/accounts.yaml and fill in. accounts.yaml is git-ignored and
+# mounted read-only; edits take effect on the next tool call, no restart needed.
+#
+# Use a sub-account (RAM / IAM user) with read-only permissions only, e.g.:
+#   aliyun       AliyunECSReadOnlyAccess, AliyunCloudMonitorReadOnlyAccess, AliyunYundunSASReadOnlyAccess
+#   huaweicloud  ECS ReadOnlyAccess, CES ReadOnlyAccess, HSS ReadOnlyAccess
+#   aws          ReadOnlyAccess (or AmazonEC2ReadOnlyAccess, CloudWatchReadOnlyAccess,
+#                AmazonGuardDutyReadOnlyAccess, AmazonInspector2ReadOnlyAccess, AWSSecurityHubReadOnlyAccess)
+#   ucloud       a sub-account with read-only access to UHost, CloudWatch and UHIDS
+#
+# Every account has: name, cloud, access_key, secret_key, regions (first = default).
+
+accounts:
+  - name: ali-prod
+    cloud: aliyun
+    description: 阿里云生产账号
+    access_key: LTAI-your-access-key-id
+    secret_key: your-access-key-secret
+    regions: [cn-hangzhou, cn-shanghai]
+    # Security Center region: cn-shanghai (China site, default) or ap-southeast-1 (international site)
+    # sas_region: cn-shanghai
+
+  - name: hw-prod
+    cloud: huaweicloud
+    description: 华为云生产账号
+    access_key: your-ak
+    secret_key: your-sk
+    regions: [cn-north-4, cn-east-3]
+    # Optional: project id per region. Without it the SDK looks it up, which
+    # needs the IAM permission to list projects.
+    # project_ids:
+    #   cn-north-4: 0123456789abcdef0123456789abcdef
+
+  - name: aws-main
+    cloud: aws
+    description: AWS 主账号
+    access_key: AKIA-your-access-key-id
+    secret_key: your-secret-access-key
+    regions: [ap-northeast-1, us-east-1]
+
+  - name: ucloud-a
+    cloud: ucloud
+    description: UCloud 账号
+    access_key: your-public-key
+    secret_key: your-private-key
+    regions: [cn-bj2, hk]
+    # Required for a sub-account: the project to query
+    # project_id: org-xxxxxx
